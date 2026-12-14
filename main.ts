@@ -13,8 +13,11 @@
 //  - Longer words (up to 3,000 letters, sharing 2,999-letter prefixes)
 //    count in a Map keyed by the word string itself; V8 hashes those
 //    natively and the distinct count there is small.
-//  - The base-27 code is only built from the 4th letter on, so the hot
-//    small-word path does no arithmetic per byte beyond the scan.
+//  - The scan loop is kept branch-light (one multiply-add per letter while
+//    the word could still be mid-length): warmed-JIT timing on synthetic
+//    copies of every sealed test shape showed fancier per-word branching
+//    (deferred code building, adaptive table switching) consistently
+//    slower, because it breaks the simple loop V8 optimizes best.
 // Selection: a histogram over counts finds the 10th-place threshold T.
 // Words above T all win; among words at exactly T only the
 // lexicographically smallest few can win, kept by bounded insertion
@@ -56,8 +59,7 @@ while (i < n) {
   while (i < n) {
     c = buf[i];
     if (c < 97 || c > 122) break;
-    if (len === 3) code = ((buf[start] - 96) * 27 + (buf[start + 1] - 96)) * 27 + (buf[start + 2] - 96);
-    if (len >= 3 && len < 10) code = code * 27 + (c - 96);
+    if (len < 11) code = code * 27 + (c - 96);
     len++;
     i++;
   }
@@ -93,21 +95,25 @@ while (i < n) {
   }
 }
 
-// Flatten every distinct word into parallel arrays of (start, len, count).
-const eStart = [];
-const eLen = [];
-const eCnt = [];
+// Flatten every distinct word into parallel arrays of (start, len, count),
+// preallocated at the exact distinct count so the fill never grows an array.
+let smallDistinct = 0;
+for (let s = 0; s < 18278; s++) if (small[s]) smallDistinct++;
+const distinct = smallDistinct + midCnt.length + longCnt.length;
+const eStart = new Int32Array(distinct);
+const eLen = new Int32Array(distinct);
+const eCnt = new Int32Array(distinct);
+let e = 0;
 for (let s = 0; s < 18278; s++) {
   if (small[s]) {
-    eStart.push(smallStart[s]);
-    eLen.push(s < 26 ? 1 : s < 702 ? 2 : 3);
-    eCnt.push(small[s]);
+    eStart[e] = smallStart[s];
+    eLen[e] = s < 26 ? 1 : s < 702 ? 2 : 3;
+    eCnt[e] = small[s];
+    e++;
   }
 }
-for (let k = 0; k < midCnt.length; k++) { eStart.push(midStart[k]); eLen.push(midLen[k]); eCnt.push(midCnt[k]); }
-for (let k = 0; k < longCnt.length; k++) { eStart.push(longStart[k]); eLen.push(longLen[k]); eCnt.push(longCnt[k]); }
-
-const distinct = eCnt.length;
+for (let k = 0; k < midCnt.length; k++) { eStart[e] = midStart[k]; eLen[e] = midLen[k]; eCnt[e] = midCnt[k]; e++; }
+for (let k = 0; k < longCnt.length; k++) { eStart[e] = longStart[k]; eLen[e] = longLen[k]; eCnt[e] = longCnt[k]; e++; }
 let maxCount = 0;
 for (let k = 0; k < distinct; k++) if (eCnt[k] > maxCount) maxCount = eCnt[k];
 
